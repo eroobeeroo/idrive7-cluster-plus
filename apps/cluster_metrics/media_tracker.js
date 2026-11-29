@@ -13,7 +13,7 @@ const { foldAscii } = require('./hud_nav_renderer');
 const COVER_SIDE = 176;
 const META_KEYS = { 3: 'TITLE', 5: 'ARTIST', 7: 'ALBUM', 9: 'ALBUM_ARTIST', 17: 'COVER_FILE', 32: 'PERFORMER', 40: 'EPISODE', 47: 'SERIES' };
 const ITEM_TYPES = { 0: 'UNDEFINED', 1: 'ARTIST', 2: 'ALBUM', 3: 'TITLE', ARTIST: 'ARTIST', ALBUM: 'ALBUM', TITLE: 'TITLE', UNDEFINED: 'UNDEFINED' };
-const PAGES = ['media', 'trip', 'tpms', 'off'];
+const PAGES = ['media', 'trip', 'tpms', 'consumption', 'off'];
 const BOLD_OPTS = { font: 'bold' };
 
 function isObj(v) { return Boolean(v && typeof v === 'object' && !Array.isArray(v)); }
@@ -941,11 +941,13 @@ function resolveRightWidgetPage(settingsObj, media, isCharging, bcBase) {
     const allowMedia = s.widgetMedia !== false;
     const allowTrip = s.widgetTrip !== false;
     const allowTpms = Boolean(s.widgetTpms);
+    const allowConsumption = Boolean(s.widgetConsumption);
     const enabled = [];
     if (isCharging) enabled.push('charging');
     if (allowMedia) enabled.push('media');
     if (allowTrip) enabled.push('trip');
     if (allowTpms) enabled.push('tpms');
+    if (allowConsumption) enabled.push('consumption');
     if (!enabled.length) return 'off';
 
     const cycle = enabled.concat(['off']);

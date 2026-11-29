@@ -296,6 +296,29 @@ function drawTextClean(cv, str, x, y, size, color, opts) {
     return cv.text(str, x, y, size, color, o);
 }
 
+// The consumption gauge's number, scale, unit and decimals in the active display unit (instantaneous
+// efficiency). isEv picks mi/kWh (electric) vs MPG (engine can run), following the drive mode.
+function consumptionGauge(eff, units, isEv) {
+    const e = eff || {};
+    if (isEv) {
+        const mode = (units && units.evEffUnit) || 'mi_kwh';
+        const kpk = (typeof e.evInstKmPerKwh === 'number' && isFinite(e.evInstKmPerKwh)) ? e.evInstKmPerKwh
+            : ((typeof e.evKmPerKwh === 'number' && isFinite(e.evKmPerKwh)) ? e.evKmPerKwh : null);
+        if (mode === 'kwh_100km') { const v = kpk && kpk > 0 ? 100 / kpk : null; return { num: v || 0, max: 40, ticks: [0, 20, 40], unit: 'kWh/100km', dec: 1, valid: v != null }; }
+        if (mode === 'wh_mi') { const v = kpk && kpk > 0 ? 1000 / (kpk * 0.621371) : null; return { num: v || 0, max: 500, ticks: [0, 250, 500], unit: 'Wh/mi', dec: 0, valid: v != null }; }
+        const v = kpk && kpk > 0 ? kpk * 0.621371 : null;
+        return { num: v || 0, max: 20, ticks: [0, 10, 20], unit: 'mi/kWh', dec: 1, valid: v != null };
+    }
+    const mode = (units && units.fuelEffUnit) || 'mpg_us';
+    const l100 = (typeof e.fuelInstLPer100km === 'number' && isFinite(e.fuelInstLPer100km)) ? e.fuelInstLPer100km
+        : ((typeof e.fuelLPer100km === 'number' && isFinite(e.fuelLPer100km)) ? e.fuelLPer100km : null);
+    if (mode === 'l_100km') return { num: l100 || 0, max: 30, ticks: [0, 15, 30], unit: 'L/100km', dec: 1, valid: l100 != null };
+    if (mode === 'km_l') { const v = l100 && l100 > 0 ? 100 / l100 : null; return { num: v || 0, max: 40, ticks: [0, 20, 40], unit: 'km/L', dec: 1, valid: v != null }; }
+    const factor = mode === 'mpg_uk' ? 282.481 : 235.215;
+    const v = l100 && l100 > 0 ? factor / l100 : null;
+    return { num: v || 0, max: 90, ticks: [0, 30, 60, 90], unit: mode === 'mpg_uk' ? 'MPG UK' : 'MPG', dec: 0, valid: v != null };
+}
+
 function fitTextLine(cv, str, maxW, sizes, fontName) {
     const clean = String(str || '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim();
     if (!clean) return { text: '', size: sizes[0] };
@@ -1100,6 +1123,14 @@ class OverlayRenderer {
                         this._paintRightTpmsAlerts(lRw.cv, t, rawAlert, units);
                         this.lastRightWidgetKey = rwKey;
                     }
+                } else if (rightWidgetPage === 'consumption') {
+                    const cg = consumptionGauge(eff, units, !!(profile && profile.isEv));
+                    const rwKey = 'E|' + [cg.unit, cg.valid ? Math.round(cg.num * 10) : -1,
+                        (typeof this._consEma === 'number' ? Math.round(this._consEma * 10) : -1)].join('|');
+                    if (rwKey !== this.lastRightWidgetKey || !lRw.prevBuf) {
+                        this._paintRightConsumption(lRw.cv, eff, profile, units);
+                        this.lastRightWidgetKey = rwKey;
+                    }
                 } else {
                     const rwKey = 'T|' + [
                         units.system, units.tempUnit, units.distUnit,
@@ -1785,6 +1816,46 @@ class OverlayRenderer {
      *   - Keeps only live non-redundant HV sensors (`HV PACK` V + `BATT TEMP`) below a subtle divider (`ry <= 402`,
      *     world `y <= 490`, leaving 60px clearance above BMW's stock `19 mi  21 mi` range text at `world y = 550`).
      */
+    /**
+     * Right-Wing Consumption gauge ('consumption'): an OEM-style curved efficiency arc with the
+     * instantaneous value as a sweeping blue fill (0..max), the trip average as a white 'Ø' marker
+     * and readout, and the unit following the drive mode (mi/kWh electric, MPG when the engine runs).
+     * The average is a slow decaying mean of the instantaneous value, reset when the unit changes.
+     */
+    _paintRightConsumption(cv, eff, profile, units) {
+        cv.clear(COL.clear);
+        drawTextOutline(cv, 'CONSUMPTION', 194, 122, 17, COL.tagGray, { font: 'bold', align: 'center' });
+        cv.fillRect(48, 134, 292, 2, COL.divider);
+
+        const g = consumptionGauge(eff, units, !!(profile && profile.isEv));
+        if (this._consEmaUnit !== g.unit) { this._consEma = null; this._consEmaUnit = g.unit; }
+        if (g.valid && g.num > 0) {
+            this._consEma = (typeof this._consEma === 'number' && this._consEma > 0) ? (this._consEma * 0.985 + g.num * 0.015) : g.num;
+        }
+        const avg = (typeof this._consEma === 'number' && this._consEma > 0) ? this._consEma : null;
+
+        const cx = 312, cy = 322, r0 = 182, r1 = 206;
+        const A0 = 208, A1 = 332, SPAN = A1 - A0, RAD = Math.PI / 180;
+        const angOf = (v) => A0 + clamp(v / g.max, 0, 1) * SPAN;
+
+        cv.arc(cx, cy, r0, r1, A0, A1, [52, 60, 74, 255], { round: true });                       // track
+        if (g.valid && g.num > 0) cv.arc(cx, cy, r0, r1, A0, angOf(g.num), COL.cyan, { round: true }); // instant fill
+        if (avg !== null) {                                                                         // Ø marker
+            const a = angOf(avg) * RAD;
+            cv.line(cx + Math.sin(a) * (r0 - 5), cy - Math.cos(a) * (r0 - 5),
+                cx + Math.sin(a) * (r1 + 5), cy - Math.cos(a) * (r1 + 5), 4, COL.white);
+        }
+        g.ticks.forEach((tk) => {                                                                   // scale numbers
+            const a = angOf(tk) * RAD;
+            drawTextOutline(cv, String(tk), cx + Math.sin(a) * (r0 - 16), cy - Math.cos(a) * (r0 - 16) + 6, 16, COL.tagGray, { font: 'num', align: 'center' });
+        });
+
+        const vx = 236;
+        drawTextOutline(cv, g.valid ? g.num.toFixed(g.dec) : '--', vx, 308, 46, g.valid ? COL.white : COL.tagGray, { font: 'num', align: 'center' });
+        drawTextOutline(cv, g.unit, vx, 342, 18, COL.softBlue, { font: 'bold', align: 'center' });
+        if (avg !== null) drawTextOutline(cv, 'Ø ' + avg.toFixed(g.dec), vx, 390, 22, COL.tagBlue, { font: 'num', align: 'center' });
+    }
+
     _paintRightCharging(cv, chg, t, units) {
         cv.clear(COL.clear);
         const c = chg || {};
