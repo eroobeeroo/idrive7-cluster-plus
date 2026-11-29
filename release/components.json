@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "components": [
+    {
+      "id": "cluster_metrics",
+      "kind": "app",
+      "path": "apps/cluster_metrics",
+      "manifest": "app.json",
+      "icon": "icon.png",
+      "mguHmi": ["ID7"],
+      "requires": { "cluster-render": "0.4.0" },
+      "uninstallable": true,
+      "build": {
+        "python": "vendor/cauliflowermossgrape-idrive7-apps/kit/tools/build.py",
+        "args": ["{id}"],
+        "output": "dist/{id}@{version}.tgz"
+      }
+    }
+  ]
+}
