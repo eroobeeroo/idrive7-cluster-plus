@@ -20,6 +20,7 @@ const DEFAULT_MGU_FONT_DIR = '/mnt/dataro/dataro2/hmi/common/font';
 const SHARED_FONT_DIR = '/var/opt/cluster-render/fonts';
 const LATIN_PACK_FILENAME = 'latin_auto.pack';
 const CJK_PACK_FILENAME = 'cjk_gothic.pack';
+const LATIN_LIGHT_PACK_FILENAME = 'latin_light.pack';
 const GLYPH_CACHE_MAX = 1600;
 const EMPTY_ALPHA = new Uint8Array(0);
 const PLAIN_FALLBACK = {
@@ -522,10 +523,11 @@ let origResolveFn = null;
 let bmwTtfRg = null;
 let bmwTtfLg = null;
 let latinPackTried = false;
+let latinLightPackTried = false;
 let cjkTtf = null;
 let cjkTried = false;
 let cjkSource = '';
-let activeSource = 'bundled_ubuntu';
+let activeSource = 'bundled_barlow';
 let activeFontDir = '';
 let lastFontError = '';
 
@@ -544,6 +546,24 @@ function loadBundledLatinTtf(log) {
         const ttf = parseTtf(zlib.inflateSync(raw.slice(12)));
         if (ttf && log && typeof log.info === 'function') {
             log.info('bmw_font: loaded bundled vector Latin (' + ttf.numGlyphs + ' glyphs, ' + (Date.now() - t0) + 'ms)');
+        }
+        return ttf;
+    } catch (e) {
+        return null;
+    }
+}
+
+function loadBundledLatinLightTtf(log) {
+    if (latinLightPackTried) return null;
+    latinLightPackTried = true;
+    const packPath = path.join(__dirname, LATIN_LIGHT_PACK_FILENAME);
+    try {
+        if (!fs.existsSync(packPath)) return null;
+        const raw = fs.readFileSync(packPath);
+        if (raw.length < 16 || raw.toString('ascii', 0, 5) !== 'LAUT1') return null;
+        const ttf = parseTtf(zlib.inflateSync(raw.slice(12)));
+        if (ttf && log && typeof log.info === 'function') {
+            log.info('bmw_font: loaded bundled vector Latin Light (' + ttf.numGlyphs + ' glyphs)');
         }
         return ttf;
     } catch (e) {
@@ -693,7 +713,7 @@ function ensureFontsHooked(fontsMod, log) {
             return null;
         }
 
-        // 2. Bundled Ubuntu primary font -> still upgrade non-ASCII CJK glyphs to crisp vector Gothic!
+        // 2. Bundled Barlow primary font -> still upgrade non-ASCII CJK glyphs to crisp vector Gothic!
         if (primaryFont.glyphs && Object.prototype.hasOwnProperty.call(primaryFont.glyphs, cp)) {
             return { font: primaryFont, g: primaryFont.glyphs[cp] };
         }
@@ -787,14 +807,15 @@ function installStockBmwFonts(fontsMod, opts) {
         lastFontError = firstErr || 'ENOENT';
         const bundledLat = loadBundledLatinTtf(log);
         if (bundledLat) {
-            bmwTtfRg = bundledLat;
-            bmwTtfLg = bundledLat;
+            const bundledLight = loadBundledLatinLightTtf(log);
+            bmwTtfRg = bundledLat;                 // Barlow Semi Condensed SemiBold (regular/primary)
+            bmwTtfLg = bundledLight || bundledLat; // Barlow Semi Condensed Regular (light)
             activeSource = 'bundled_vector_sans';
             activeFontDir = LATIN_PACK_FILENAME;
             return activeSource;
         }
         if (log && typeof log.info === 'function') {
-            log.info('bmw_font: stock BMWTARG.ttf unavailable (' + lastFontError + '); using bundled Ubuntu + vector CJK');
+            log.info('bmw_font: stock BMWTARG.ttf unavailable (' + lastFontError + '); using bundled Barlow + vector CJK');
         }
         return activeSource;
     }

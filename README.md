@@ -107,7 +107,7 @@ See **[chyiz/mgu-apps](https://github.com/chyiz/mgu-apps#installing-via-mgu-stor
 <details>
 <summary><strong>Optional (SSH): Use Factory BMW Type Auto Font (<code>BMWTARG.ttf</code>)</strong></summary>
 
-Out of the box, Cluster+ renders crisp 1:1 vector typography using bundled SIL OFL 1.1 Noto Sans &amp; Noto Sans CJK fonts (zero SSH required). Because BMW's factory `/mnt/dataro/dataro2` folder is restricted (`0770`) from unprivileged OAP apps and BMW's font binaries cannot be redistributed, rooted users who want 100% factory BMW `BMWTARG.ttf` / `BMWTALG.ttf` Latin/numeral letterforms can copy their own head unit's fonts once into `/var/opt/cluster-render/fonts` (persists across reboots and all future MGU Store updates):
+Out of the box, Cluster+ renders crisp 1:1 vector typography using the bundled SIL OFL 1.1 **Barlow Semi Condensed** (SemiBold for regular, Regular for light — a close match to BMW Type on the cluster; see [OFL-Barlow.txt](apps/cluster_metrics/OFL-Barlow.txt)) &amp; Noto Sans CJK fonts (zero SSH required). Because BMW's factory `/mnt/dataro/dataro2` folder is restricted (`0770`) from unprivileged OAP apps and BMW's font binaries cannot be redistributed, rooted users who want 100% factory BMW `BMWTARG.ttf` / `BMWTALG.ttf` Latin/numeral letterforms can copy their own head unit's fonts once into `/var/opt/cluster-render/fonts` (persists across reboots and all future MGU Store updates):
 
 ```sh
 mkdir -p /var/opt/cluster-render/fonts && \
