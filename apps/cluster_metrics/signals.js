@@ -25,6 +25,10 @@ const EDRIVE_SHARED_DEFAULT = '/tmp/mgu-edrive.json';
 const PROBE_LOG_DEFAULT = '/tmp/cluster-metrics-probe.log';
 const PROBE_MAX_BYTES = 64 * 1024;
 const UDS_KW_KEEP_MS = 15000;
+// The eDRIVE needle (statusPowerRelativHybrid) is change-notified: when power is steady it stops arriving for many
+// seconds, so a short staleness gate drops the fast kW onto the ~2 Hz UDS V*I reads mid-cruise (laggy). Hold a
+// steady needle this long before falling back, matching eDrive Live's fastkw.js. The RLS fit window stays tight.
+const FASTKW_HOLD_MS = 30000;
 const DSC_ECU = 0x29; // 41: G30 Brake ECU (DSC_G30N / DSC_G11 / IB_G05)
 
 function hexBytes(arr) {
@@ -120,7 +124,7 @@ class FastKw {
         const d = (typeof drive === 'number' && isFinite(drive) && drive >= 0 && drive <= 250) ? drive : 0;
         const r = (typeof recup === 'number' && isFinite(recup) && recup >= 0 && recup <= 250) ? recup : 0;
         this.hist.push([tMs, d, r]);
-        while (this.hist.length > 2 && tMs - this.hist[0][0] > 4500) this.hist.shift();
+        while (this.hist.length > 2 && tMs - this.hist[0][0] > FASTKW_HOLD_MS + 1000) this.hist.shift();
     }
 
     at(tMs) {
@@ -160,7 +164,8 @@ class FastKw {
     now(tMs) {
         if (this.n < 3 || !this.hist.length) return null;
         const h = this.hist[this.hist.length - 1];
-        if (tMs - h[0] > 2000) return null;
+        // change-notified needle: a steady one is still current, so hold it far longer than the old 2 s gate
+        if (tMs - h[0] > FASTKW_HOLD_MS) return null;
         return this.theta[0] * h[1] - this.theta[1] * h[2] + this.theta[2];
     }
 }
@@ -1778,13 +1783,15 @@ class SignalHub {
                     const locked = rawCond <= 3;
                     const wasLocked = Boolean(this.live.carLocked);
                     this.live.carLocked = locked;
-                    if (wasLocked && !locked) this.wakeUds();
+                    if (!wasLocked && locked) this.goQuiet();
+                    else if (wasLocked && !locked) this.wakeUds();
                 } else if (typeof rawCond === 'string') {
                     const u = rawCond.toUpperCase();
                     const locked = /PARK|SLEEP|STANDBY|WOHNEN_AUS|PAD_OFF/.test(u) && !/FAHREN|DRIV|PAD_ON/.test(u);
                     const wasLocked = Boolean(this.live.carLocked);
                     this.live.carLocked = locked;
-                    if (wasLocked && !locked) this.wakeUds();
+                    if (!wasLocked && locked) this.goQuiet();
+                    else if (wasLocked && !locked) this.wakeUds();
                 }
             },
         });
@@ -2287,10 +2294,27 @@ class SignalHub {
     }
 
     wakeUds() {
+        // never poke an ECU while the car is locked/shutting down: waking a unit that is powering down is what the
+        // body/engine controllers log as "malfunction while shutting down the vehicle electronics"
+        if (this.live.carLocked) return;
         if (this.diag && typeof this.diag.wake === 'function') {
             this.diag.wake();
         }
         this.uds.smeSilentSince = 0;
+    }
+
+    // Car locked / shutting down: drop anything in flight and stop the probe so no read lands and no ECU is woken
+    // during the power-down ramp. The read link is stateless (no open session), so this needs no teardown and the
+    // periodic loops simply resume once VehicleCondition reports unlocked again.
+    goQuiet() {
+        if (this.probe && this.probe.timer) {
+            clearInterval(this.probe.timer);
+            this.probe.timer = null;
+        }
+        if (this.probe) this.probe.untilMs = 0;
+        this.uds.smeSilentSince = 0;
+        this.dsc.silentSince = 0;
+        if (this.diag && typeof this.diag.cancel === 'function') this.diag.cancel();
     }
 
     pollNow() {
@@ -2321,6 +2345,7 @@ class SignalHub {
     }
 
     startProbe(durationMs) {
+        if (this.live.carLocked) return; // never start bus probing while the car is locked / shutting down
         const dur = (typeof durationMs === 'number' && durationMs > 0) ? Math.min(durationMs, 60000) : 30000;
         const now = Date.now();
         this.wakeUds();
@@ -2343,7 +2368,7 @@ class SignalHub {
         if (this.probe.timer) clearInterval(this.probe.timer);
         let busy = false;
         const step = async () => {
-            if (this.stopped || Date.now() >= this.probe.untilMs) {
+            if (this.stopped || this.live.carLocked || Date.now() >= this.probe.untilMs) {
                 if (this.probe.timer) {
                     clearInterval(this.probe.timer);
                     this.probe.timer = null;
@@ -2771,6 +2796,7 @@ class SignalHub {
         }, true);
 
         this._probeStepFn = () => exclusive(async () => {
+            if (this.live.carLocked) return; // don't wake or read the brake ECU while locked / shutting down
             if (link.silent(DSC_ECU) && typeof link.wake === 'function') link.wake(DSC_ECU);
             if (!this.dsc.probed) await probeDscOnce();
             else if (this.dsc.pressDid) {
@@ -2792,7 +2818,7 @@ class SignalHub {
         }, false);
 
         this._pollNowFn = async () => {
-            if (this.stopped || !link.available) return;
+            if (this.stopped || !link.available || this.live.carLocked) return;
             try {
                 await readSmeSocAndTemp();
                 await readSmePower();

@@ -534,6 +534,9 @@ function inBox(x, y, box) {
         fkw.needle(20, 0, 2600);
         const estKw = fkw.now(2700);
         assert(typeof estKw === 'number' && estKw > 12 && estKw < 19, 'FastKw expected ~15.6 kW, got ' + estKw);
+        // Change-notified needle: a steady needle keeps driving fast kW well past the old 2 s gate, then falls back
+        assert(typeof fkw.now(2600 + 20000) === 'number', 'FastKw must hold a steady needle through steady cruise');
+        assert.strictEqual(fkw.now(2600 + 31000), null, 'FastKw must fall back to UDS once the needle hold expires');
 
         const tmpWanted = path.join(os.tmpdir(), 'edrive-wanted-' + process.pid + '.json');
         const appSpec = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'app.json'), 'utf8'));
@@ -588,6 +591,17 @@ function inBox(x, y, box) {
         const wantedJson = JSON.parse(fs.readFileSync(tmpWanted, 'utf8'));
         assert.strictEqual(wantedJson.power, true);
         assert.strictEqual(wantedJson.soc, true);
+
+        // Car locked / shutting down: pollNow()/wakeUds() must NOT poke the bus (prevents "incorrect shutdown" faults)
+        hub.live.carLocked = true;
+        smeSilent = true;
+        const wokeBeforeLock = wokeCount;
+        await hub.pollNow();
+        assert.strictEqual(smeSilent, true, 'a locked car must not be woken by pollNow/wakeUds');
+        assert.strictEqual(wokeCount, wokeBeforeLock, 'no ECU wake may be issued while carLocked');
+        hub.goQuiet();
+        assert.strictEqual(hub.probe.untilMs, 0, 'goQuiet must stop any running probe');
+        hub.live.carLocked = false;
 
         hub.stop();
         try { fs.unlinkSync(tmpWanted); } catch (e) { /* ignore */ }
