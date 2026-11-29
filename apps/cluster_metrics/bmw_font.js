@@ -21,6 +21,20 @@ const SHARED_FONT_DIR = '/var/opt/cluster-render/fonts';
 const LATIN_PACK_FILENAME = 'latin_auto.pack';
 const CJK_PACK_FILENAME = 'cjk_gothic.pack';
 const LATIN_LIGHT_PACK_FILENAME = 'latin_light.pack';
+// Barlow Semi Condensed has a smaller x-height per em than BMW's stock face, so at the same
+// nominal point size it reads noticeably smaller on the cluster. We shrink the bundled font's
+// reported unitsPerEm by this factor so every glyph AND its advance width grow together: the
+// rasterizer (scale = pxSize / unitsPerEm) and all text measurement stay perfectly in sync, so
+// fitted boxes still fit. Only the bundled Barlow fallback is corrected; a real BMW stock TTF
+// is left untouched. Tunable: raise for bigger, lower for smaller.
+const BUNDLED_FONT_SCALE = 1.16;
+function applyBundledFontScale(ttf) {
+    if (ttf && typeof ttf.unitsPerEm === 'number' && !ttf._mguScaled) {
+        ttf.unitsPerEm = Math.max(1, Math.round(ttf.unitsPerEm / BUNDLED_FONT_SCALE));
+        ttf._mguScaled = true;
+    }
+    return ttf;
+}
 const GLYPH_CACHE_MAX = 1600;
 const EMPTY_ALPHA = new Uint8Array(0);
 const PLAIN_FALLBACK = {
@@ -808,6 +822,8 @@ function installStockBmwFonts(fontsMod, opts) {
         const bundledLat = loadBundledLatinTtf(log);
         if (bundledLat) {
             const bundledLight = loadBundledLatinLightTtf(log);
+            applyBundledFontScale(bundledLat);
+            if (bundledLight) applyBundledFontScale(bundledLight);
             bmwTtfRg = bundledLat;                 // Barlow Semi Condensed SemiBold (regular/primary)
             bmwTtfLg = bundledLight || bundledLat; // Barlow Semi Condensed Regular (light)
             activeSource = 'bundled_vector_sans';
@@ -855,11 +871,20 @@ function getFontStatus() {
     return { source: activeSource, dir: activeFontDir, error: lastFontError, cjk: cjkSource };
 }
 
+// The effective size multiplier currently baked into the bundled fallback font (1 when a real BMW
+// stock TTF is active, since that face is left at its native metrics). Callers that must preserve a
+// pixel-exact layout (the HUD telemetry box, which sits under the nav banner) divide their nominal
+// sizes by this so the global cluster enlargement does not disturb them.
+function getActiveFontScale() {
+    return activeSource === 'bundled_vector_sans' ? BUNDLED_FONT_SCALE : 1;
+}
+
 module.exports = {
     SHARED_FONT_DIR,
     DEFAULT_MGU_FONT_DIR,
     LATIN_PACK_FILENAME,
     CJK_PACK_FILENAME,
+    getActiveFontScale,
     parseTtf,
     rasterizeGlyph,
     bakeSizeAtlas,

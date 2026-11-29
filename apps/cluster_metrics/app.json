@@ -2,7 +2,7 @@
   "id": "cluster_metrics",
   "title": "Cluster+",
   "description": "Stock+ instrument cluster & HUD overlay for BMW iDrive 7: live efficiency & power, active gear, cabin & powertrain temps, HV battery %, hydraulic brake & charging bars, Media/Trip/TPMS/Charging widgets, and HUD navigation",
-  "version": "0.9.7",
+  "version": "0.9.8",
   "autostart": true,
   "license": "GPL-3.0-only",
   "vendor": "chyiz",
@@ -359,7 +359,6 @@
         "widgetMedia",
         "widgetTrip",
         "widgetTpms",
-        "widgetConsumption",
         [
           "checkbox",
           "WIDGET_CHARGING",
@@ -526,12 +525,6 @@
     {
       "key": "widgetTpms",
       "label": "Right widget: Tire pressure & alerts",
-      "type": "bool",
-      "default": true
-    },
-    {
-      "key": "widgetConsumption",
-      "label": "Right widget: Consumption gauge (mi/kWh / MPG)",
       "type": "bool",
       "default": true
     },

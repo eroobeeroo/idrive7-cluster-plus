@@ -28,7 +28,7 @@ const path = require('path');
 const { ClusterRender, DEFAULT_PATH } = require('./cluster_render_client');
 const { Canvas } = require('./kit/canvas');
 const fontsMod = require('./kit/fonts');
-const { installStockBmwFonts, getFontSource } = require('./bmw_font');
+const { installStockBmwFonts, getFontSource, getActiveFontScale } = require('./bmw_font');
 const {
     formatTemp, formatEvEff, formatFuelEff, formatPress, formatPowerKw,
 } = require('./units');
@@ -296,28 +296,47 @@ function drawTextClean(cv, str, x, y, size, color, opts) {
     return cv.text(str, x, y, size, color, o);
 }
 
-// The consumption gauge's number, scale, unit and decimals in the active display unit (instantaneous
-// efficiency). isEv picks mi/kWh (electric) vs MPG (engine can run), following the drive mode.
-function consumptionGauge(eff, units, isEv) {
-    const e = eff || {};
-    if (isEv) {
-        const mode = (units && units.evEffUnit) || 'mi_kwh';
-        const kpk = (typeof e.evInstKmPerKwh === 'number' && isFinite(e.evInstKmPerKwh)) ? e.evInstKmPerKwh
-            : ((typeof e.evKmPerKwh === 'number' && isFinite(e.evKmPerKwh)) ? e.evKmPerKwh : null);
-        if (mode === 'kwh_100km') { const v = kpk && kpk > 0 ? 100 / kpk : null; return { num: v || 0, max: 40, ticks: [0, 20, 40], unit: 'kWh/100km', dec: 1, valid: v != null }; }
-        if (mode === 'wh_mi') { const v = kpk && kpk > 0 ? 1000 / (kpk * 0.621371) : null; return { num: v || 0, max: 500, ticks: [0, 250, 500], unit: 'Wh/mi', dec: 0, valid: v != null }; }
-        const v = kpk && kpk > 0 ? kpk * 0.621371 : null;
-        return { num: v || 0, max: 20, ticks: [0, 10, 20], unit: 'mi/kWh', dec: 1, valid: v != null };
+// Scan a painted overlay canvas for the vertical bands that actually contain pixels, returning one
+// padded rect per band. Used to draw a translucent "pill" strictly behind real HUD content, so the
+// background hugs the text/graphics and vanishes entirely on rows (or whole frames) with nothing to
+// show. Branch-agnostic: it reads the finished pixels, so it stays correct no matter which HUD line
+// modes rendered. aThresh = min alpha to count as content; rowGap = empty rows tolerated within one
+// band; padX/padY = padding around content.
+function contentPillBands(cv, aThresh, rowGap, padX, padY) {
+    const w = cv.w | 0, h = cv.h | 0, d = cv.d;
+    if (!d || !w || !h) return null;
+    const bands = [];
+    let cur = null, gap = 0;
+    for (let y = 0; y < h; y++) {
+        let mn = w, mx = -1;
+        const base = y * w;
+        for (let x = 0; x < w; x++) {
+            if (d[(base + x) * 4 + 3] >= aThresh) { if (x < mn) mn = x; mx = x; }
+        }
+        if (mx >= 0) {
+            if (!cur) cur = { y0: y, y1: y, xmin: mn, xmax: mx };
+            else { cur.y1 = y; if (mn < cur.xmin) cur.xmin = mn; if (mx > cur.xmax) cur.xmax = mx; }
+            gap = 0;
+        } else if (cur) {
+            if (++gap > rowGap) { bands.push(cur); cur = null; }
+        }
     }
-    const mode = (units && units.fuelEffUnit) || 'mpg_us';
-    const l100 = (typeof e.fuelInstLPer100km === 'number' && isFinite(e.fuelInstLPer100km)) ? e.fuelInstLPer100km
-        : ((typeof e.fuelLPer100km === 'number' && isFinite(e.fuelLPer100km)) ? e.fuelLPer100km : null);
-    if (mode === 'l_100km') return { num: l100 || 0, max: 30, ticks: [0, 15, 30], unit: 'L/100km', dec: 1, valid: l100 != null };
-    if (mode === 'km_l') { const v = l100 && l100 > 0 ? 100 / l100 : null; return { num: v || 0, max: 40, ticks: [0, 20, 40], unit: 'km/L', dec: 1, valid: v != null }; }
-    const factor = mode === 'mpg_uk' ? 282.481 : 235.215;
-    const v = l100 && l100 > 0 ? factor / l100 : null;
-    return { num: v || 0, max: 90, ticks: [0, 30, 60, 90], unit: mode === 'mpg_uk' ? 'MPG UK' : 'MPG', dec: 0, valid: v != null };
+    if (cur) bands.push(cur);
+    // Quantise each band to a coarse grid so a live value whose glyph widths wobble by a pixel
+    // (proportional digits) does not make the pill "breathe" or re-upload every frame: the pill
+    // only changes when content crosses a grid step, which keeps it stable and frame-cheap.
+    const QX = 8, QY = 4;
+    return bands.map((b) => {
+        const x = Math.max(0, Math.floor((b.xmin - padX) / QX) * QX);
+        const y = Math.max(0, Math.floor((b.y0 - padY) / QY) * QY);
+        const right = Math.min(w, Math.ceil((b.xmax + padX + 1) / QX) * QX);
+        const bottom = Math.min(h, Math.ceil((b.y1 + padY + 1) / QY) * QY);
+        return { x, y, w: right - x, h: bottom - y };
+    });
 }
+
+const _hudDTO = drawTextOutline;
+const _hudFTL = function (cv, str, maxW, sizes, fontName) { return fitTextLine(cv, str, maxW, sizes, fontName); };
 
 function fitTextLine(cv, str, maxW, sizes, fontName) {
     const clean = String(str || '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim();
@@ -1123,14 +1142,6 @@ class OverlayRenderer {
                         this._paintRightTpmsAlerts(lRw.cv, t, rawAlert, units);
                         this.lastRightWidgetKey = rwKey;
                     }
-                } else if (rightWidgetPage === 'consumption') {
-                    const cg = consumptionGauge(eff, units, !!(profile && profile.isEv));
-                    const rwKey = 'E|' + [cg.unit, cg.valid ? Math.round(cg.num * 10) : -1,
-                        (typeof this._consEma === 'number' ? Math.round(this._consEma * 10) : -1)].join('|');
-                    if (rwKey !== this.lastRightWidgetKey || !lRw.prevBuf) {
-                        this._paintRightConsumption(lRw.cv, eff, profile, units);
-                        this.lastRightWidgetKey = rwKey;
-                    }
                 } else {
                     const rwKey = 'T|' + [
                         units.system, units.tempUnit, units.distUnit,
@@ -1177,21 +1188,11 @@ class OverlayRenderer {
         const hudX = clamp(HUD_BASE.x + hx, 120, 140);
         // 2b0. HUD telemetry pill: a translucent rounded background one layer behind hud_main (z 11 < 12),
         // so the 3 info lines read over a bright map. A separate layer keeps hud_main strictly text-only.
-        if (showHud) {
-            const lHudPill = this._ensureOrLocal('hud_pill', {
-                target: 'hud', klass: 'overlay', x: hudX, y: hudTopY, w: HUD_BASE.w, h: HUD_BASE.h, visible: true, z: 11,
-            });
-            const cvp = lHudPill.cv;
-            cvp.clear(COL.clear);
-            cvp.roundRect(2, 42, 150, 56, 14, [6, 10, 18, 150]);
-            cvp.roundRect(2, 81, cvp.w - 6, 17, 8, [6, 10, 18, 150]);
-            this._setVisible('hud_pill', true);
-            this._upload('hud_pill');
-        } else {
-            this._setVisible('hud_pill', false);
-        }
         const lHud = this._ensureOrLocal('hud_main', {
             target: 'hud', klass: 'overlay', x: hudX, y: hudTopY, w: HUD_BASE.w, h: HUD_BASE.h, visible: showHud, z: 12,
+        });
+        const lHudPill = this._ensureOrLocal('hud_pill', {
+            target: 'hud', klass: 'overlay', x: hudX, y: hudTopY, w: HUD_BASE.w, h: HUD_BASE.h, visible: true, z: 11,
         });
         if (showHud) {
             this._paintHud(
@@ -1204,8 +1205,20 @@ class OverlayRenderer {
             );
             this._setVisible('hud_main', true);
             this._upload('hud_main');
+            // Translucent legibility pill strictly behind whatever hud_main actually painted: it hugs
+            // the real content and disappears on empty rows (and empty frames), one layer below (z 11 < 12).
+            const bands = contentPillBands(lHud.cv, 24, 7, 7, 5)
+                || [{ x: 2, y: 42, w: 150, h: 56 }, { x: 2, y: 81, w: HUD_BASE.w - 6, h: 17 }];
+            const cvp = lHudPill.cv;
+            cvp.clear(COL.clear);
+            for (const b of bands) {
+                if (b.w > 0 && b.h > 0) cvp.roundRect(b.x, b.y, b.w, b.h, Math.min(13, b.h >> 1), [6, 10, 18, 150]);
+            }
+            this._setVisible('hud_pill', bands.length > 0);
+            if (bands.length > 0) this._upload('hud_pill');
         } else {
             this._setVisible('hud_main', false);
+            this._setVisible('hud_pill', false);
         }
 
         // 2b2. HUD LEAD-CAR HEADWAY BADGE (120x41 at x=284..404 < 405 nav, y=139..180 > 138 road & < 202 ACC)
@@ -1816,46 +1829,6 @@ class OverlayRenderer {
      *   - Keeps only live non-redundant HV sensors (`HV PACK` V + `BATT TEMP`) below a subtle divider (`ry <= 402`,
      *     world `y <= 490`, leaving 60px clearance above BMW's stock `19 mi  21 mi` range text at `world y = 550`).
      */
-    /**
-     * Right-Wing Consumption gauge ('consumption'): an OEM-style curved efficiency arc with the
-     * instantaneous value as a sweeping blue fill (0..max), the trip average as a white 'Ø' marker
-     * and readout, and the unit following the drive mode (mi/kWh electric, MPG when the engine runs).
-     * The average is a slow decaying mean of the instantaneous value, reset when the unit changes.
-     */
-    _paintRightConsumption(cv, eff, profile, units) {
-        cv.clear(COL.clear);
-        drawTextOutline(cv, 'CONSUMPTION', 194, 122, 17, COL.tagGray, { font: 'bold', align: 'center' });
-        cv.fillRect(48, 134, 292, 2, COL.divider);
-
-        const g = consumptionGauge(eff, units, !!(profile && profile.isEv));
-        if (this._consEmaUnit !== g.unit) { this._consEma = null; this._consEmaUnit = g.unit; }
-        if (g.valid && g.num > 0) {
-            this._consEma = (typeof this._consEma === 'number' && this._consEma > 0) ? (this._consEma * 0.985 + g.num * 0.015) : g.num;
-        }
-        const avg = (typeof this._consEma === 'number' && this._consEma > 0) ? this._consEma : null;
-
-        const cx = 312, cy = 322, r0 = 182, r1 = 206;
-        const A0 = 208, A1 = 332, SPAN = A1 - A0, RAD = Math.PI / 180;
-        const angOf = (v) => A0 + clamp(v / g.max, 0, 1) * SPAN;
-
-        cv.arc(cx, cy, r0, r1, A0, A1, [52, 60, 74, 255], { round: true });                       // track
-        if (g.valid && g.num > 0) cv.arc(cx, cy, r0, r1, A0, angOf(g.num), COL.cyan, { round: true }); // instant fill
-        if (avg !== null) {                                                                         // Ø marker
-            const a = angOf(avg) * RAD;
-            cv.line(cx + Math.sin(a) * (r0 - 5), cy - Math.cos(a) * (r0 - 5),
-                cx + Math.sin(a) * (r1 + 5), cy - Math.cos(a) * (r1 + 5), 4, COL.white);
-        }
-        g.ticks.forEach((tk) => {                                                                   // scale numbers
-            const a = angOf(tk) * RAD;
-            drawTextOutline(cv, String(tk), cx + Math.sin(a) * (r0 - 16), cy - Math.cos(a) * (r0 - 16) + 6, 16, COL.tagGray, { font: 'num', align: 'center' });
-        });
-
-        const vx = 236;
-        drawTextOutline(cv, g.valid ? g.num.toFixed(g.dec) : '--', vx, 308, 46, g.valid ? COL.white : COL.tagGray, { font: 'num', align: 'center' });
-        drawTextOutline(cv, g.unit, vx, 342, 18, COL.softBlue, { font: 'bold', align: 'center' });
-        if (avg !== null) drawTextOutline(cv, 'Ø ' + avg.toFixed(g.dec), vx, 390, 22, COL.tagBlue, { font: 'num', align: 'center' });
-    }
-
     _paintRightCharging(cv, chg, t, units) {
         cv.clear(COL.clear);
         const c = chg || {};
@@ -1924,8 +1897,12 @@ class OverlayRenderer {
         const p = formatLeadHeadwayParts(lead, units, mode);
         if (!p) return;
 
+        // Legibility pill behind the following-distance badge; this layer only renders when a lead
+        // car is actually shown, so the pill appears with the widget and vanishes with it.
+        cv.roundRect(0, 0, cv.w, cv.h, 13, [6, 10, 18, 150]);
+
         const rx = cv.w - 3;
-        const mainW = drawTextOutline(cv, p.primaryStr, rx, 20, 22, p.primaryCol, { font: 'num', align: 'right' });
+        const mainW = drawTextOutline(cv, p.primaryStr, rx, 22, 26, p.primaryCol, { font: 'num', align: 'right' });
 
         // Crisp rear-car outline (hollow rear window + tires) + 2 tapered perspective headway bars
         const icX = Math.max(2, Math.round(rx - mainW - 24));
@@ -1945,17 +1922,24 @@ class OverlayRenderer {
         cv.fillRect(icX + 1, 19, 16, 1.6, p.primaryCol);
 
         if (p.deltaStr && p.secDistStr) {
-            const dW = drawTextOutline(cv, p.deltaStr, rx, 36, 13, p.deltaCol, { font: 'bold', align: 'right' });
-            drawTextOutline(cv, p.secDistStr, rx - dW - 6, 36, 13, COL.softBlue, { font: 'bold', align: 'right' });
+            const dW = drawTextOutline(cv, p.deltaStr, rx, 37, 15, p.deltaCol, { font: 'bold', align: 'right' });
+            drawTextOutline(cv, p.secDistStr, rx - dW - 6, 37, 15, COL.softBlue, { font: 'bold', align: 'right' });
         } else if (p.secDistStr) {
-            drawTextOutline(cv, p.secDistStr, rx, 36, 13, COL.softBlue, { font: 'bold', align: 'right' });
+            drawTextOutline(cv, p.secDistStr, rx, 37, 15, COL.softBlue, { font: 'bold', align: 'right' });
         } else if (p.deltaStr) {
-            drawTextOutline(cv, p.deltaStr, rx, 36, 13, p.deltaCol, { font: 'bold', align: 'right' });
+            drawTextOutline(cv, p.deltaStr, rx, 37, 15, p.deltaCol, { font: 'bold', align: 'right' });
         }
     }
 
     _paintHud(cv, lineModes, hero, heroCol, heroUnitCol, subText, subCol, subBolt, gearStr, t, profile, units, fg, brakeLit, brakeHold, alertObj, compactBelowRoad, headwayShown, iceChargeKw) {
         cv.clear(COL.clear); // Borderless 3-line black-outlined text (strictly y=100..200 <= 202 ACC)
+        // Neutralise the global cluster font enlargement inside the fixed-size HUD telemetry box so
+        // its one uniform, banner-clearing layout is preserved pixel-for-pixel (headway badge & cluster
+        // text keep the enlargement). On a real BMW stock TTF the scale is 1, so this is a no-op there.
+        const _k = getActiveFontScale();
+        const _sz = (s) => Math.max(8, Math.round(s / _k));
+        const drawTextOutline = (c, s2, x, y, sz, col, o) => _hudDTO(c, s2, x, y, _sz(sz), col, o);
+        const fitTextLine = (c, s2, mw, arr, fn) => _hudFTL(c, s2, mw, arr.map(_sz), fn);
         const modes = Array.isArray(lineModes) ? lineModes.slice(0, 3) : ['efficiency_gear', 'power', 'brake'];
         // Always use one uniform, non-jumping layout below hud_road (py >= 38) and strictly left of hud_headway
         // (local x <= 144 < 148 on Rows 1-2; Row 3 sits cleanly below hud_headway at py=82..97).
@@ -1986,7 +1970,7 @@ class OverlayRenderer {
                 if (hero.bolt) {
                     const bH = idx === 0 ? 17 : 13;
                     const bPad = boltWidth(bH) + 3;
-                    const vW = cv.textWidth(String(hero.value || ''), nSize, { font: 'num' });
+                    const vW = cv.textWidth(String(hero.value || ''), _sz(nSize), { font: 'num' });
                     const rx = Math.max(55, 6 + bPad + Math.ceil(vW));
                     drawLightningBolt(cv, Math.max(4, Math.round(rx - vW - bPad)), by - bH + 1, heroCol, bH);
                     drawTextOutline(cv, hero.value, rx, by, nSize, heroCol, { font: 'num', align: 'right' });
