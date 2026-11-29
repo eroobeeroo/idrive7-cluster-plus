@@ -261,8 +261,17 @@ function packRect(buf, iw, r) {
     return out;
 }
 
+// Barlow Semi Condensed reads smaller than the old bundled face, so lift the smallest label sizes a touch.
+function liftSize(sz) {
+    if (typeof sz !== 'number' || !isFinite(sz)) return sz;
+    if (sz <= 12) return sz + 2;
+    if (sz === 13) return sz + 1;
+    return sz;
+}
+
 function drawTextOutline(cv, str, x, y, size, color, opts) {
     const o = Object.assign({ literal: true }, opts || {});
+    size = liftSize(size);
     const r = size >= 26 ? 2 : 1;
     cv.text(str, x - r, y, size, COL.outline, o);
     cv.text(str, x + r, y, size, COL.outline, o);
@@ -281,6 +290,7 @@ function drawTextOutline(cv, str, x, y, size, color, opts) {
  */
 function drawTextClean(cv, str, x, y, size, color, opts) {
     const o = Object.assign({ literal: true }, opts || {});
+    size = liftSize(size);
     cv.text(str, x + 1, y + 2, size, [2, 5, 10, 185], o);
     cv.text(str, x, y + 1, size, [2, 5, 10, 135], o);
     return cv.text(str, x, y, size, color, o);
@@ -1134,6 +1144,21 @@ class OverlayRenderer {
 
         // 2b. HUD TELEMETRY LAYER (268x100 at y=100..200 <= 202 ACC; uniform non-jumping layout below hud_road & strictly left of hud_headway)
         const hudX = clamp(HUD_BASE.x + hx, 120, 140);
+        // 2b0. HUD telemetry pill: a translucent rounded background one layer behind hud_main (z 11 < 12),
+        // so the 3 info lines read over a bright map. A separate layer keeps hud_main strictly text-only.
+        if (showHud) {
+            const lHudPill = this._ensureOrLocal('hud_pill', {
+                target: 'hud', klass: 'overlay', x: hudX, y: hudTopY, w: HUD_BASE.w, h: HUD_BASE.h, visible: true, z: 11,
+            });
+            const cvp = lHudPill.cv;
+            cvp.clear(COL.clear);
+            cvp.roundRect(2, 42, 150, 56, 14, [6, 10, 18, 150]);
+            cvp.roundRect(2, 81, cvp.w - 6, 17, 8, [6, 10, 18, 150]);
+            this._setVisible('hud_pill', true);
+            this._upload('hud_pill');
+        } else {
+            this._setVisible('hud_pill', false);
+        }
         const lHud = this._ensureOrLocal('hud_main', {
             target: 'hud', klass: 'overlay', x: hudX, y: hudTopY, w: HUD_BASE.w, h: HUD_BASE.h, visible: showHud, z: 12,
         });
