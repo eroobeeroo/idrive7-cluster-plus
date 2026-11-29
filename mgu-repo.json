@@ -10,7 +10,7 @@
     },
     "build": {
       "python": "vendor/cauliflowermossgrape-idrive7-apps/kit/tools/build.py",
-      "args": ["{id}"],
+      "args": ["{id}", "--omit-sdk"],
       "sdk": "oap-sdk",
       "output": "dist/{id}@{version}.tgz"
     }
