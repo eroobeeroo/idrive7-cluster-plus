@@ -2181,11 +2181,20 @@ class SignalHub {
             iatUds: (enabled && ((wantPanel && s.widgetTrip !== false && veh !== 'phev') || (wantCluster && (crMode === 'iat' || crMode === 'auto')))) || forceAll,
         };
 
+        // Car locked / parking / sleeping: demand nothing optional. Stopping every SOME/IP watcher
+        // (gap, climate, media, nav) and UDS reason means the app holds no secure-ethernet session or
+        // periodic read open, so the KOMBI and bus can reach dormancy instead of logging "no sleep in
+        // parking state". Anything the driver is actively viewing (DIAG / probe) keeps forceAll set.
+        if (this.live.carLocked && !forceAll) {
+            const dk = Object.keys(this._demand);
+            for (let i = 0; i < dk.length; i++) this._demand[dk[i]] = false;
+        }
+
         if (!this._started || this.stopped) return this._demand;
 
         const markReal = () => { this.lastRealSignalT = Date.now(); };
 
-        this._setDynSub('effReason', wantIceReason, 'de.bmw.infotainment.drivingexcitement.Efficiencytainment', '1', {
+        this._setDynSub('effReason', this._demand.effReason, 'de.bmw.infotainment.drivingexcitement.Efficiencytainment', '1', {
             statusReasonPowerUpCombustionEngine: (v) => {
                 const r = decodeIceStartReason(v);
                 if (r !== null) {
@@ -2195,7 +2204,7 @@ class SignalHub {
             },
         }, () => { this.live.iceStartReason = undefined; });
 
-        this._setDynSub('gapAhead', wantGapAhead, 'de.bmw.dass.GapVehicleAhead', '1', {
+        this._setDynSub('gapAhead', this._demand.gapAhead, 'de.bmw.dass.GapVehicleAhead', '1', {
             GapVehicleDrivingAhead: (v) => {
                 this.leadTracker.feedGapAhead(v, Date.now());
                 markReal();
@@ -2210,7 +2219,7 @@ class SignalHub {
             },
         }, () => { this.leadTracker.reset(); });
 
-        this._setDynSub('climate', wantClimate, 'de.bmw.infotainment.climate.Climate2', '1', {
+        this._setDynSub('climate', this._demand.climate, 'de.bmw.infotainment.climate.Climate2', '1', {
             statusTemperatureInside: (v) => {
                 if (v && typeof v === 'object' && typeof v.temperatureInside === 'number') {
                     this.live.rawCabinTemp = v.temperatureInside;
@@ -2242,7 +2251,7 @@ class SignalHub {
             this.hvacState = createHvacState();
         });
 
-        this._setDynSub('climateMaster', wantClimate, 'de.bmw.infotainment.climate.climatemaster.ClimateMaster', '1', {
+        this._setDynSub('climateMaster', this._demand.climate, 'de.bmw.infotainment.climate.climatemaster.ClimateMaster', '1', {
             statusClimateSystemOn: (v) => {
                 feedHvacClimateMaster(this.hvacState, 'statusClimateSystemOn', v);
                 markReal();
@@ -2261,18 +2270,18 @@ class SignalHub {
             },
         });
 
-        if (wantNav && !this._navActive) {
+        if (this._demand.nav && !this._navActive) {
             this._navActive = true;
             this.navTracker.start(this.ctx, this.log, () => Boolean(this._demand.nav));
-        } else if (!wantNav && this._navActive) {
+        } else if (!this._demand.nav && this._navActive) {
             this._navActive = false;
             this.navTracker.stop();
         }
 
-        if (wantMedia && !this._mediaActive) {
+        if (this._demand.media && !this._mediaActive) {
             this._mediaActive = true;
             this.mediaTracker.start(this.ctx, this.log, { skipStalk: true });
-        } else if (!wantMedia && this._mediaActive) {
+        } else if (!this._demand.media && this._mediaActive) {
             this._mediaActive = false;
             this.mediaTracker.stop();
         }
@@ -2301,6 +2310,8 @@ class SignalHub {
             this.diag.wake();
         }
         this.uds.smeSilentSince = 0;
+        // Back awake: restore the optional SOME/IP watchers that goQuiet()/lock tore down.
+        this.syncDemand(this.ctx.settings && this.ctx.settings.values ? this.ctx.settings.values : {}, this._demandExtra);
     }
 
     // Car locked / shutting down: drop anything in flight and stop the probe so no read lands and no ECU is woken
@@ -2315,6 +2326,8 @@ class SignalHub {
         this.uds.smeSilentSince = 0;
         this.dsc.silentSince = 0;
         if (this.diag && typeof this.diag.cancel === 'function') this.diag.cancel();
+        // Tear down every optional SOME/IP watcher now that we are locked (syncDemand sees carLocked).
+        this.syncDemand(this.ctx.settings && this.ctx.settings.values ? this.ctx.settings.values : {}, this._demandExtra);
     }
 
     pollNow() {
@@ -3163,6 +3176,7 @@ class SignalHub {
             tpms: l.tpms || {},
             smeAnswered: this.uds.smeAnswered,
             ipcActive: ipcFresh,
+            carLocked: Boolean(this.live.carLocked),
             demo: false,
         };
     }

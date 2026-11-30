@@ -1887,6 +1887,27 @@ function inBox(x, y, box) {
         assert.strictEqual(watched['de.bmw.infotainment.climate.Climate2'], 2);
         assert.strictEqual(watched['de.bmw.infotainment.climate.climatemaster.ClimateMaster'], 2);
 
+        // Car LOCKED / parking / sleeping: every optional SOME/IP watcher MUST drop so nothing holds the
+        // secure-ethernet path awake ("no sleep in parking state" battery drain). Settings stay fully on.
+        demandHub.live.carLocked = true;
+        demandHub.syncDemand(settingsValues, { diagVisible: false });
+        await new Promise((res) => setTimeout(res, 25));
+        assert.strictEqual(demandHub.activeWatchers().gapAhead, false, 'gapAhead watcher MUST drop while locked');
+        assert.strictEqual(demandHub.activeWatchers().climate, false, 'climate watcher MUST drop while locked');
+        assert.strictEqual(demandHub.activeWatchers().media, false, 'media watcher MUST drop while locked');
+        assert.strictEqual(demandHub._demand.hvUds, false, 'HV UDS demand MUST drop while locked');
+
+        // DIAG open while parked (forceAll) still allowed - the driver is actively looking at it
+        demandHub.syncDemand(settingsValues, { diagVisible: true });
+        await new Promise((res) => setTimeout(res, 25));
+        assert.strictEqual(demandHub.activeWatchers().gapAhead, true, 'forceAll (DIAG) overrides the lock gate');
+
+        // Unlock -> watchers cleanly resume
+        demandHub.live.carLocked = false;
+        demandHub.syncDemand(settingsValues, { diagVisible: false });
+        await new Promise((res) => setTimeout(res, 25));
+        assert.strictEqual(demandHub.activeWatchers().gapAhead, true, 'watchers resume after unlock');
+
         demandHub.stop();
     });
 

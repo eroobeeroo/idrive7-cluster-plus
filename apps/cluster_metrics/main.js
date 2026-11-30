@@ -166,6 +166,7 @@ function createBackgroundRuntime(bg) {
     const profileEval = new VehicleProfile();
     const renderer = new OverlayRenderer({ log, dataDir });
     let prevEnabled = settings.get('enabled') !== false;
+    let rendererActive = false; // whether we currently hold the cluster-render link (dropped while locked)
 
     const state = {
         hub,
@@ -217,9 +218,19 @@ function createBackgroundRuntime(bg) {
         tick(nowMs, forceUi) {
             const now = typeof nowMs === 'number' ? nowMs : Date.now();
             const model = state.computeModel(now);
-            renderer.render(model, settings.values, now);
-            const animating = Boolean(model.telemetry && model.telemetry.hudNav && model.telemetry.hudNav.laneAnimating);
-            syncLaneAnimTimer(animating);
+            const locked = Boolean(model.telemetry && model.telemetry.carLocked);
+            if (locked) {
+                // Parked / sleeping: push no frames and drop the cluster-render link so nothing we do
+                // holds the KOMBI's secure-ethernet path awake ("no sleep in parking state"). The link
+                // comes back on unlock; the data hub has already stopped its SOME/IP + UDS traffic.
+                if (rendererActive) { try { renderer.close(); } catch (e) { /* idempotent */ } rendererActive = false; }
+                syncLaneAnimTimer(false);
+            } else {
+                if (!rendererActive) { try { renderer.connect(); } catch (e) { /* idempotent */ } rendererActive = true; }
+                renderer.render(model, settings.values, now);
+                const animating = Boolean(model.telemetry && model.telemetry.hudNav && model.telemetry.hudNav.laneAnimating);
+                syncLaneAnimTimer(animating);
+            }
             if (typeof state.onUiTick === 'function') {
                 state.onUiTick(model, now, Boolean(forceUi));
             }
@@ -247,7 +258,8 @@ function createBackgroundRuntime(bg) {
     }
 
     hub.start();
-    renderer.connect();
+    // The cluster-render link is opened lazily by the first unlocked tick (and dropped while locked),
+    // so it is not connected here unconditionally.
     hub.syncDemand(settings.values, { diagVisible: false });
 
     settings.onChange(() => {
