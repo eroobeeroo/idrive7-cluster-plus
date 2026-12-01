@@ -37,6 +37,7 @@ const {
     drawHudNav, drawHudRoadBanner, hudNavKey, hudRoadKey,
 } = require('./hud_nav_renderer');
 const { buildStockBackdrop } = require('./image_decode');
+const qrDiag = require('./qr_diag');
 const { COVER_SIDE, paginateTitle, resolveRightWidgetPage } = require('./media_tracker');
 const { computeIceBatteryCharge } = require('./signals');
 
@@ -559,6 +560,8 @@ class OverlayRenderer {
     constructor(opts) {
         const o = opts || {};
         this.log = o.log || { info: () => {}, warn: () => {}, error: () => {} };
+        this.logFile = o.logFile || '';
+        this.appVersion = o.appVersion || '';
         installStockBmwFonts(fontsMod, { cacheDir: o.dataDir, fontDir: o.fontDir, log: this.log });
         this.socketPath = o.socketPath || process.env.CLUSTER_METRICS_SOCKET || process.env.HUD_CLUSTER_SOCKET || DEFAULT_PATH;
         this.confDir = o.confDir || process.env.CLUSTER_RENDER_CONF_DIR || DEFAULT_CONF_DIR;
@@ -717,9 +720,36 @@ class OverlayRenderer {
      * Draw all enabled zones offscreen into Canvases and upload changed regions to cluster-render.
      * Safe to invoke headlessly in unit tests (when connect() hasn't been called).
      */
+    /** Settings > Diagnostic QR log: only the log's QR codes on the cluster (right-widget area), cycling. */
+    _renderQrDiag(now) {
+        if (!this.cr) this.connect();
+        const head = 'cluster_metrics ' + (this.appVersion || '');
+        if (!this._qrDiag || now - this._qrDiag.at > qrDiag.REBUILD_MS) {
+            this._qrDiag = { at: now, pages: qrDiag.buildPages(this.logFile || '', head), shown: -1 };
+            this.log && this.log.info('qr log: ' + this._qrDiag.pages.length + ' page(s)');
+        }
+        const hideAll = PANEL_ALL_LAYERS.concat(MAP_LAYER_NAMES, ['hud_main', 'hud_pill', 'hud_road', 'hud_headway']);
+        hideAll.forEach((nm) => { if (this.layers[nm]) this._setVisible(nm, false); });
+        const pages = this._qrDiag.pages;
+        const idx = pages.length ? Math.floor(now / qrDiag.CYCLE_MS) % pages.length : 0;
+        const l = this._ensureOrLocal('qr_diag', Object.assign({ target: 'panel', visible: true, z: 40 }, RIGHT_WIDGET_BASE));
+        if (!l) return;
+        if (idx !== this._qrDiag.shown) {
+            qrDiag.draw(l.cv, pages[idx] || null, idx, Math.max(1, pages.length), head);
+            this._qrDiag.shown = idx;
+            this._setVisible('qr_diag', true);
+            this._upload('qr_diag', true);
+        } else {
+            this._setVisible('qr_diag', true);
+        }
+    }
+
     render(model, settingsObj, nowMs) {
         const now = typeof nowMs === 'number' && isFinite(nowMs) ? nowMs : Date.now();
         const s = settingsObj || {};
+        if (s.qrDiag) return this._renderQrDiag(now);
+        if (this._qrDiag !== undefined && this.layers && this.layers.qr_diag) this._setVisible('qr_diag', false);
+        this._qrDiag = null;
         this.slotStatus = inspectClusterSlotConfig(this.confDir);
         const enabled = s.enabled !== false;
         const targetPref = s.displayTarget || 'both';

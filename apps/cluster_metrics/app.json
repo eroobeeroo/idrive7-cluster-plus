@@ -2,7 +2,7 @@
   "id": "cluster_metrics",
   "title": "Cluster+",
   "description": "Stock+ instrument cluster & HUD overlay for BMW iDrive 7: live efficiency & power, active gear, cabin & powertrain temps, HV battery %, hydraulic brake & charging bars, Media/Trip/TPMS/Charging widgets, and HUD navigation",
-  "version": "0.9.9",
+  "version": "0.9.10",
   "autostart": true,
   "license": "GPL-3.0-only",
   "vendor": "chyiz",
@@ -29,7 +29,9 @@
   "repoLink": "github.com/chyiz/mgu-apps",
   "loggingId": "OA7E",
   "iconGlyph": "cluster_metrics",
-  "mguHmi": ["ID7"],
+  "mguHmi": [
+    "ID7"
+  ],
   "requires": {
     "cluster-render": "0.4.0"
   },
@@ -374,7 +376,8 @@
         "cornerRightDisplay",
         "cornerLeftDisplay",
         "clusterNudgeX",
-        "clusterNudgeY"
+        "clusterNudgeY",
+        "qrDiag"
       ]
     },
     {
@@ -1105,6 +1108,12 @@
           "Off"
         ]
       ]
+    },
+    {
+      "key": "qrDiag",
+      "label": "Diagnostic: show log as QR codes on the cluster",
+      "type": "bool",
+      "default": false
     }
   ],
   "config": {

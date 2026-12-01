@@ -164,9 +164,12 @@ function createBackgroundRuntime(bg) {
     const hub = new SignalHub(bg);
     const effTracker = new EfficiencyTracker();
     const profileEval = new VehicleProfile();
-    const renderer = new OverlayRenderer({ log, dataDir });
+    let appVersion = '';
+    try { appVersion = require('./app.json').version || ''; } catch (e) { try { appVersion = JSON.parse(require('fs').readFileSync(require('path').join(__dirname, 'app-spec.json'), 'utf8')).version || ''; } catch (e2) { /* unknown */ } }
+    const renderer = new OverlayRenderer({ log, dataDir, appVersion, logFile: require('path').join(dataDir || '.', 'cluster_metrics.log') });
     let prevEnabled = settings.get('enabled') !== false;
     let rendererActive = false; // whether we currently hold the cluster-render link (dropped while locked)
+    let wasLocked = null, parkedBeatT = 0; // sleep diagnostics in the log (read back via the QR log)
 
     const state = {
         hub,
@@ -219,7 +222,18 @@ function createBackgroundRuntime(bg) {
             const now = typeof nowMs === 'number' ? nowMs : Date.now();
             const model = state.computeModel(now);
             const locked = Boolean(model.telemetry && model.telemetry.carLocked);
-            if (locked) {
+            if (locked !== wasLocked) {
+                log.info(locked ? 'SLEEP: car parked/locked -> dormant (render link dropped, watchers + UDS off)'
+                    : 'SLEEP: car unlocked/awake -> active (render link on)');
+                wasLocked = locked; parkedBeatT = now;
+            } else if (locked && now - parkedBeatT >= 5 * 60000) {
+                log.info('SLEEP: still parked, idle (render link ' + (rendererActive ? 'STILL OPEN' : 'closed') + ')');
+                parkedBeatT = now;
+            }
+            if (settings.values.qrDiag) {
+                if (!rendererActive) { try { renderer.connect(); } catch (e) { /* idempotent */ } rendererActive = true; }
+                renderer.render(model, settings.values, now);
+            } else if (locked) {
                 // Parked / sleeping: push no frames and drop the cluster-render link so nothing we do
                 // holds the KOMBI's secure-ethernet path awake ("no sleep in parking state"). The link
                 // comes back on unlock; the data hub has already stopped its SOME/IP + UDS traffic.
