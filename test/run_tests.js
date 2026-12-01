@@ -1911,6 +1911,21 @@ function inBox(x, y, box) {
         demandHub.stop();
     });
 
+    await test('PWF state: standby (STANDFUNKTIONEN, nobody in the car) counts as parked, by number or by name', () => {
+        const { vehicleConditionOf } = require('../apps/cluster_metrics/signals');
+        const locked = (v) => { const c = vehicleConditionOf(v); return c !== undefined && c <= 3; };
+        assert.strictEqual(vehicleConditionOf('STANDFUNKTIONEN_KUNDE_NICHT_IM_FZG'), 3);
+        assert.strictEqual(locked({ statusConditionVehicle: 'STANDFUNKTIONEN_KUNDE_NICHT_IM_FZG' }), true, 'standby by name MUST be dormant');
+        assert.strictEqual(locked({ statusConditionVehicle: 3 }), true);
+        assert.strictEqual(locked({ statusConditionVehicle: 'PARKEN_BN_IO' }), true);
+        assert.strictEqual(locked({ statusConditionVehicle: 'PARKEN_BN_NIO' }), true);
+        assert.strictEqual(locked({ statusConditionVehicle: 'WOHNEN' }), false);
+        assert.strictEqual(locked({ statusConditionVehicle: 'FAHREN' }), false);
+        assert.strictEqual(locked({ statusConditionVehicle: 'FAHRBEREITSCHAFT_BEENDEN' }), false);
+        assert.strictEqual(locked({ statusConditionVehicle: 10 }), false);
+        assert.strictEqual(vehicleConditionOf({ statusConditionVehicle: 'something else' }), undefined, 'unknown: no change');
+    });
+
     /* 18. BMW MainApp & MGU Store OAP Package Manifest + JS Entry Validation */
     await test('OAP package manifest, RHMI XML/JSON parity, and JS entry validation (MainApp installer rules)', () => {
         const srcDir = path.join(ROOT, 'dist', 'cluster_metrics', 'source');

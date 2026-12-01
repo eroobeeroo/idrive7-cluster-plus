@@ -223,8 +223,9 @@ function createBackgroundRuntime(bg) {
             const model = state.computeModel(now);
             const locked = Boolean(model.telemetry && model.telemetry.carLocked);
             if (locked !== wasLocked) {
-                log.info(locked ? 'SLEEP: car parked/locked -> dormant (render link dropped, watchers + UDS off)'
-                    : 'SLEEP: car unlocked/awake -> active (render link on)');
+                const pwf = model.telemetry && model.telemetry.carCond != null ? ' [PWF ' + model.telemetry.carCond + ']' : '';
+                log.info((locked ? 'SLEEP: car parked/locked -> dormant (render link dropped, watchers + UDS off)'
+                    : 'SLEEP: car unlocked/awake -> active (render link on)') + pwf);
                 wasLocked = locked; parkedBeatT = now;
             } else if (locked && now - parkedBeatT >= 5 * 60000) {
                 log.info('SLEEP: still parked, idle (render link ' + (rendererActive ? 'STILL OPEN' : 'closed') + ')');

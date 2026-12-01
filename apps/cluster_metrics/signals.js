@@ -14,6 +14,25 @@ const fs = require('fs');
 const path = require('path');
 const { ReadOnlyDiag } = require('./kit/readonly-diag');
 const { DidReader } = require('./kit/dids');
+
+// BMW PWF states (VehicleCondition.statusConditionVehicle), the same table as kit/awake.js
+const PWF_NAMES = { PARKEN_BN_NIO: 1, PARKEN_BN_IO: 2, STANDFUNKTIONEN_KUNDE_NICHT_IM_FZG: 3, WOHNEN: 5,
+    PRUEFEN_ANALYSE_DIAGNOSE: 7, FAHRBEREITSCHAFT_HERSTELLEN: 8, FAHREN: 10, FAHRBEREITSCHAFT_BEENDEN: 12 };
+/** A PWF state (1..12) from a notification: a number or a name, alone or as statusConditionVehicle in a struct. */
+function vehicleConditionOf(v) {
+    if (v && typeof v === 'object') {
+        if (v.statusConditionVehicle !== undefined) return vehicleConditionOf(v.statusConditionVehicle);
+        for (const k of Object.keys(v)) { if (/condition/i.test(k)) { const c = vehicleConditionOf(v[k]); if (c !== undefined) return c; } }
+        return undefined;
+    }
+    let n = typeof v === 'number' ? v : PWF_NAMES[String(v).toUpperCase()];
+    if (n === undefined && typeof v === 'string') {
+        const u = v.toUpperCase();
+        if (/^PARKEN/.test(u)) n = 1; else if (/^STANDFUNKTION/.test(u)) n = 3; else if (/^WOHNEN/.test(u)) n = 5;
+        else if (/^FAHRBEREITSCHAFT_BEENDEN/.test(u)) n = 12; else if (/^FAHR/.test(u)) n = 10;
+    }
+    return n >= 1 && n <= 12 ? n : undefined;
+}
 const { decodeCarUnits, resolveUnits } = require('./units');
 const { NavTracker } = require('./nav_tracker');
 const { MediaTracker } = require('./media_tracker');
@@ -1778,21 +1797,17 @@ class SignalHub {
 
         watch('de.bmw.infrastructure.VehicleCondition', {
             VehicleCondition: (v) => {
-                const rawCond = v && v.statusConditionVehicle;
-                if (typeof rawCond === 'number') {
-                    const locked = rawCond <= 3;
-                    const wasLocked = Boolean(this.live.carLocked);
-                    this.live.carLocked = locked;
-                    if (!wasLocked && locked) this.goQuiet();
-                    else if (wasLocked && !locked) this.wakeUds();
-                } else if (typeof rawCond === 'string') {
-                    const u = rawCond.toUpperCase();
-                    const locked = /PARK|SLEEP|STANDBY|WOHNEN_AUS|PAD_OFF/.test(u) && !/FAHREN|DRIV|PAD_ON/.test(u);
-                    const wasLocked = Boolean(this.live.carLocked);
-                    this.live.carLocked = locked;
-                    if (!wasLocked && locked) this.goQuiet();
-                    else if (wasLocked && !locked) this.wakeUds();
-                }
+                // PWF state, as a number or by name (the car sends names): 1/2 PARKEN, 3 STANDFUNKTIONEN (nobody in
+                // the car) = dormant, like kit/awake.js. Before 0.9.11 a name for 3 read as awake, so Cluster+ kept
+                // its render link and UDS polling up for hours in standby and the car could not sleep.
+                const cond = vehicleConditionOf(v);
+                if (cond === undefined) return;
+                this.live.carCond = cond;
+                const locked = cond <= 3;
+                const wasLocked = Boolean(this.live.carLocked);
+                this.live.carLocked = locked;
+                if (!wasLocked && locked) this.goQuiet();
+                else if (wasLocked && !locked) this.wakeUds();
             },
         });
 
@@ -3177,6 +3192,7 @@ class SignalHub {
             smeAnswered: this.uds.smeAnswered,
             ipcActive: ipcFresh,
             carLocked: Boolean(this.live.carLocked),
+            carCond: this.live.carCond !== undefined ? this.live.carCond : null,
             demo: false,
         };
     }
@@ -3217,5 +3233,5 @@ module.exports = {
     calcCarClockOffsetMin, calcFullLocalDateOffsetMin, calcAutoTimeOffsetMin, calcKombiShowTimeOffsetMin, parseHmiTimeZoneOffsetMin,
     computeFrictionBrake, computeChargingState, computeIceBatteryCharge, decodeIceStartReason,
     decodeDscPressure, decodeDscPedal, decodeDscRegen, bcToL100,
-    flagActive, gearOf, stageOf, selectionOf, programOf, driveModeOf,
+    flagActive, gearOf, stageOf, selectionOf, programOf, driveModeOf, vehicleConditionOf,
 };
